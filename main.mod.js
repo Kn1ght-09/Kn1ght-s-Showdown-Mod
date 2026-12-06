@@ -2558,31 +2558,14 @@
 })();
 
 // ============================================================
-//  PSFX Part 5: trainer rank badges (Poke Ball -> Great -> Ultra -> Master -> Champion)
-//
-//  A ball inside a black ring sits above each trainer's avatar in the battle sidebars.
-//  Every WIN fills one ring section; filling them all moves you up a tier.
-//  Every LOSS empties one section (reaching a new tier is a safeguard: at 0 sections a loss does nothing,
-//  you never drop a tier). Champion (gold ball) is permanent.
-//     Poke Ball 3 sections | Great Ball 4 | Ultra Ball 5 | Master Ball 6 | Champion (gold)
-//
-//  Your rank is saved in this browser (localStorage). Nothing is posted in chat by default.
-//  Opponent ranks: if the other player has turned on PSFXRank.set({ share: true }), their "[psfx:tier.sections]" chat tag
-//  is read (and hidden) by your mod and their badge shows. Turning share on for yourself makes the mod post that tag at the
-//  start of each battle, and people without the mod will see it. Ranks are self-reported.
-//
-//  Main menu: a big badge panel shows on Showdown's main menu, right of the middle (drag it to move it).
-//  Settings:  PSFXRank.set({ show: true, share: true, menu: true, menuSize: 120, size: 38, overlap: 8, dx: 0, dy: 0 })
-//  Tools:     PSFXRank.get()  .setRank(tier, filled)  .win()  .lose()  .reset()
-//             PSFXRank.previewOpp(tier, filled)  .resetMenu()  .debug()
-//             (tier 0 = Poke, 1 = Great, 2 = Ultra, 3 = Master, 4 = Champion)
+//  PSFX Part 5: trainer rank badges (fixed automatic win detection)
 // ============================================================
 (() => {
   try { window.PSFXRank?.stop?.(); } catch {}
   document.getElementById("psfx-rank-style")?.remove();
-  document.querySelectorAll(".psfx-rank").forEach(e => e.remove());
+  document.querySelectorAll(".psfx-rank, .psfx-rank-menu").forEach(e => e.remove());
 
-  const settings = { show: true, share: false, size: 38, overlap: 8, dx: 0, dy: 0, menu: true, menuSize: 120 };   // share: false = never posts anything in chat
+  const settings = { show: true, share: false, size: 38, overlap: 8, dx: 0, dy: 0, menu: true, menuSize: 120 };
   const STORE = "psfx-rank-v1";
   const TIERS = [
     { name: "Poké Ball",   sections: 3, color: "#ff5a5a" },
@@ -2594,7 +2577,6 @@
   const CHAMP = TIERS.length - 1;
   const toID = s => String(s ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
 
-  // <pure>
   const clean = r => {
     const tier = Math.max(0, Math.min(CHAMP, Math.floor(Number(r?.tier)) || 0));
     if (tier === CHAMP) return { tier, filled: 0 };
@@ -2602,18 +2584,18 @@
     return { tier, filled };
   };
   const afterWin = r => {
-    if (r.tier === CHAMP) return r;                       // champion never changes
+    if (r.tier === CHAMP) return r;
     const filled = r.filled + 1;
-    if (filled >= TIERS[r.tier].sections) return { tier: r.tier + 1, filled: 0 };   // new tier starts empty
+    if (filled >= TIERS[r.tier].sections) return { tier: r.tier + 1, filled: 0 };
     return { tier: r.tier, filled };
   };
   const afterLoss = r => {
-    if (r.tier === CHAMP) return r;                       // champion never changes
-    return { tier: r.tier, filled: Math.max(0, r.filled - 1) };   // at 0 nothing happens: no demotion
+    if (r.tier === CHAMP) return r;
+    return { tier: r.tier, filled: Math.max(0, r.filled - 1) };
   };
 
   const f2 = n => Math.round(n * 100) / 100;
-  function sectorPath(cx, cy, R, a0, a1) {                // angles in degrees, 0 = up, clockwise
+  function sectorPath(cx, cy, R, a0, a1) {
     const p = a => { const t = (a - 90) * Math.PI / 180; return [cx + R * Math.cos(t), cy + R * Math.sin(t)]; };
     const [x0, y0] = p(a0), [x1, y1] = p(a1);
     return `M${cx} ${cy}L${f2(x0)} ${f2(y0)}A${R} ${R} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${f2(x1)} ${f2(y1)}Z`;
@@ -2644,7 +2626,7 @@
       ring = `<circle cx="22" cy="22" r="20" fill="#2a1d00" stroke="#ffd54a" stroke-width="2.4"/>`;
     } else {
       const n = t.sections, step = 360 / n, gap = 5;
-      ring = `<circle cx="22" cy="22" r="21" fill="#2b3050"/>`;      // light rim + light lines between sections
+      ring = `<circle cx="22" cy="22" r="21" fill="#2b3050"/>`;
       for (let i = 0; i < n; i++) {
         const on = i < filled;
         ring += `<path d="${sectorPath(22, 22, 20, i * step + gap / 2, (i + 1) * step - gap / 2)}" fill="${on ? t.color : "#07080d"}"` +
@@ -2653,13 +2635,11 @@
     }
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44">${ring}${ballMarkup(tier)}</svg>`;
   }
-  // </pure>
 
   function load() { try { return clean(JSON.parse(localStorage.getItem(STORE))); } catch { return clean(null); } }
   function save() { try { localStorage.setItem(STORE, JSON.stringify(rank)); } catch {} }
   let rank = load();
 
-  // ---------------- client helpers ----------------
   const userId = () => toID(window.PS?.user?.name ?? window.app?.user?.get?.("name") ?? "");
   const visibleScene = () => [...document.querySelectorAll(".innerbattle")].find(s => s.offsetParent !== null) || null;
   const roomEl = r => r?.el || r?.$el?.[0] || null;
@@ -2684,33 +2664,59 @@
     return ps?.room || ps?.curRoom || null;
   }
 
-  // ---------------- battle result / sharing ----------------
-  const live = new Set();       // battles this mod saw in progress (only these can change your rank)
-  const counted = new Set();    // battles already counted
-  const sent = new Set();       // battles where we sent our tag
+  // ---------- FIXED win/loss detection ----------
+  const live = new Set();
+  const counted = new Set();
+  const sent = new Set();
   const tries = new Map();
-  const oppRanks = new Map();   // room id -> opponent's rank
+  const oppRanks = new Map();
   const seenLines = new WeakSet();
 
-  // Reads the battle log lines "<Name> won the battle!" / "Tie between ..." straight from the room's text.
-  // User chat lines contain a .username, so someone typing that sentence can't change your rank.
   function resultOf(room, mine, opp) {
-    const el = roomEl(room);
-    if (!el) return null;
-    const names = new Set([toID(mine.name), toID(opp.name)]);
-    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-    let found = null;
-    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-      const v = n.nodeValue;
-      if (!v || !(v.includes("won the battle") || /tie between|ended in a tie/i.test(v))) continue;
-      const line = n.parentElement?.closest("div");
-      if (!line || line.querySelector(".username")) continue;
-      const text = (line.textContent || "").trim();
-      const m = text.match(/^(.+?) won the battle!?$/i);
-      if (m && names.has(toID(m[1]))) found = { winner: toID(m[1]) };
-      else if (/^tie between|ended in a tie/i.test(text)) found = { tie: true };
+    const battle = room?.battle;
+    if (!battle) return null;
+
+    // 1. Most reliable: stepQueue protocol lines
+    if (Array.isArray(battle.stepQueue)) {
+      for (let i = battle.stepQueue.length - 1; i >= 0; i--) {
+        const line = battle.stepQueue[i];
+        if (typeof line === "string" && line.startsWith("|win|")) {
+          return { winner: toID(line.slice(5).trim()) };
+        }
+        if (Array.isArray(line) && line[0] === "win") {
+          return { winner: toID(line[1] || "") };
+        }
+      }
     }
-    return found;
+
+    // 2. Log text fallback
+    const el = roomEl(room);
+    if (el) {
+      const names = new Set([toID(mine.name), toID(opp.name)]);
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let found = null;
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        const v = n.nodeValue;
+        if (!v || !(v.includes("won the battle") || /tie between|ended in a tie/i.test(v))) continue;
+        const line = n.parentElement?.closest("div");
+        if (!line || line.querySelector(".username")) continue; // ignore chat
+        const text = (line.textContent || "").trim();
+        const m = text.match(/^(.+?) won the battle!?$/i);
+        if (m && names.has(toID(m[1]))) found = { winner: toID(m[1]) };
+        else if (/^tie between|ended in a tie/i.test(text)) found = { tie: true };
+      }
+      if (found) return found;
+    }
+
+    // 3. Last-resort fainted check when battle.ended is true
+    if (battle.ended === true) {
+      const out = sd => Array.isArray(sd?.pokemon) && sd.pokemon.length > 0 &&
+                        sd.pokemon.every(p => p && (p.fainted || p.hp === 0));
+      if (out(opp) && !out(mine)) return { winner: toID(mine.name) };
+      if (out(mine) && !out(opp)) return { winner: toID(opp.name) };
+    }
+
+    return null;
   }
 
   function sendChat(room, text) {
@@ -2734,7 +2740,7 @@
       if (!line || (line.textContent || "").length > 300) line = parent;
       if (!line || seenLines.has(line)) continue;
       seenLines.add(line);
-      line.style.setProperty("display", "none", "important");            // hide the tag line (mine and theirs)
+      line.style.setProperty("display", "none", "important");
       const un = line.querySelector(".username");
       const who = toID(un?.getAttribute?.("data-name") || un?.textContent || line.querySelector("strong")?.textContent || "");
       if (who && who === toID(opp.name)) oppRanks.set(room.id, clean({ tier: m[1], filled: m[2] }));
@@ -2756,33 +2762,28 @@
       scanChat(room, mine, opp);
       if (counted.has(room.id)) continue;
 
-      const ended = b.ended === true;
-      let res = resultOf(room, mine, opp);
-      if (!res && ended) {
-        // fallback: the client says it's over but we couldn't read the line; decide by who ran out of Pokémon
-        const out = sd => Array.isArray(sd.pokemon) && sd.pokemon.length > 0 && sd.pokemon.every(p => p && (p.fainted || p.hp === 0));
-        if (out(opp) && !out(mine)) res = { winner: toID(mine.name) };
-        else if (out(mine) && !out(opp)) res = { winner: toID(opp.name) };
-      }
+      // Mark as live as soon as we see the battle
+      if (!b.ended) live.add(room.id);
 
-      if (!res) {
-        if (ended) continue;
-        live.add(room.id);
-        if (settings.share && !sent.has(room.id) && (tries.get(room.id) || 0) < 4) {
-          tries.set(room.id, (tries.get(room.id) || 0) + 1);
-          if (sendChat(room, `[psfx:${rank.tier}.${rank.filled}]`)) sent.add(room.id);
-        }
-      } else if (live.has(room.id)) {
+      const res = resultOf(room, mine, opp);
+      if (!res) continue;
+
+      // Accept the result if we saw the battle live OR the battle is already ended
+      if (live.has(room.id) || b.ended === true) {
         counted.add(room.id);
-        if (res.tie) console.log("[PSFX] Rank: tie, no change");
-        else if (res.winner === toID(mine.name)) setRank(afterWin(rank), "win");
-        else setRank(afterLoss(rank), "loss");
+        if (res.tie) {
+          console.log("[PSFX] Rank: tie, no change");
+        } else if (res.winner === toID(mine.name)) {
+          setRank(afterWin(rank), "win");
+        } else {
+          setRank(afterLoss(rank), "loss");
+        }
       }
     }
   }
   const timer = setInterval(() => { try { tick(); } catch (e) { console.warn("[PSFX] rank error:", e); } }, 400);
 
-  // ---------------- UI ----------------
+  // ---------------- UI (battle badges + main menu panel) ----------------
   const style = document.createElement("style");
   style.id = "psfx-rank-style";
   style.textContent = `
@@ -2808,7 +2809,7 @@
   `;
   document.head.appendChild(style);
 
-  const badges = new Map();   // "me" / "opp" -> element
+  const badges = new Map();
   let raf = 0, stopped = false;
 
   function renderBadges() {
@@ -2863,9 +2864,9 @@
     for (const [id, bd] of badges) if (!used.has(id)) { bd.remove(); badges.delete(id); }
   }
 
-  // ---------------- main-menu rank panel (drag it to move it; position is remembered) ----------------
+  // Main-menu panel
   const MENU_STORE = "psfx-rank-menu-v1";
-  const MENU_DEFAULT = { x: 0.64, y: 0.42 };           // fractions of the main-menu area: a bit right of the middle
+  const MENU_DEFAULT = { x: 0.64, y: 0.42 };
   let menuPos = (() => {
     try { const q = JSON.parse(localStorage.getItem(MENU_STORE)); if (q && Number.isFinite(q.x) && Number.isFinite(q.y)) return { x: q.x, y: q.y }; } catch {}
     return { ...MENU_DEFAULT };
@@ -2960,12 +2961,24 @@
     debug() {
       const rooms = battleRooms().map(r => {
         const { mine, opp } = playersOf(r.battle);
-        return { id: r.id, me: mine?.name, opponent: opp?.name, endedFlag: r.battle.ended, live: live.has(r.id), counted: counted.has(r.id), sentTag: sent.has(r.id), result: mine && opp ? resultOf(r, mine, opp) : null, oppRank: oppRanks.get(r.id) || null };
+        return {
+          id: r.id,
+          me: mine?.name,
+          opponent: opp?.name,
+          endedFlag: r.battle.ended,
+          live: live.has(r.id),
+          counted: counted.has(r.id),
+          result: mine && opp ? resultOf(r, mine, opp) : null,
+          stepQueueWin: Array.isArray(r.battle.stepQueue)
+            ? r.battle.stepQueue.filter(l => (typeof l === "string" && l.startsWith("|win|")) || (Array.isArray(l) && l[0] === "win")).slice(-1)
+            : null
+        };
       });
-      const scene = visibleScene();
       console.log("[PSFX] rank debug", {
-        user: userId(), rank: describe(rank), menuAnchor: !!menuAnchor(), rooms,
-        trainers: scene ? [...scene.querySelectorAll(".trainer")].map(t => ({ name: t.querySelector("strong")?.textContent || null, hasSprite: !!t.querySelector(".trainersprite"), parent: t.parentElement?.className })) : "no visible scene",
+        user: userId(),
+        rank: describe(rank),
+        menuAnchor: !!menuAnchor(),
+        rooms
       });
     },
     stop() {
